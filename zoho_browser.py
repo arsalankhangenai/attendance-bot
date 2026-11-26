@@ -540,10 +540,31 @@ def _wait_for_button(page, record: AttendanceRecord) -> str:
     return label
 
 
+# Zoho's Attendance page sometimes hangs on its loading spinner (all three
+# check-in attempts on 2026-11-24 and 11-25). A fresh load of the portal in the
+# same session usually clears it, and is far cheaper than signing in again.
+_RECORD_TRIES = 3
+_RECORD_WAIT_MS = 30_000
+_TODAY_ROW = "#ZPAtt5_listViewEntries tr.zpl_crntday"
+
+
 def _read_record(page) -> AttendanceRecord:
     """Open the Attendance page from the dashboard and read today's row."""
-    page.click("#zp_maintab_attendance", timeout=30_000)
-    page.wait_for_selector("#ZPAtt5_listViewEntries tr.zpl_crntday", timeout=45_000)
+    portal = page.url.split("#", 1)[0]
+    for attempt in range(1, _RECORD_TRIES + 1):
+        if attempt > 1:
+            log.warning(
+                "Attendance page still loading after %ds; reloading the portal (try %d/%d)",
+                _RECORD_WAIT_MS // 1000, attempt, _RECORD_TRIES,
+            )
+            _open_portal(page, portal)
+        try:
+            page.click("#zp_maintab_attendance", timeout=30_000)
+            page.wait_for_selector(_TODAY_ROW, timeout=_RECORD_WAIT_MS)
+            break
+        except PWTimeout:
+            if attempt == _RECORD_TRIES:
+                raise
     try:
         page.wait_for_load_state("networkidle", timeout=10_000)
     except PWTimeout:
@@ -592,8 +613,10 @@ def _punch(page, action: Action, *, dry_run: bool = False) -> str:
     return result
 
 
-# Render's free instance has 512 MB. These flags trim Chromium's footprint
-# (one renderer process, capped JS heap, no GPU/extension/background work).
+# Render's free instance has 512 MB. On Render only (it sets RENDER=true),
+# trim Chromium's footprint and skip images/fonts/media. GitHub's runners have
+# plenty of memory, so they load Zoho exactly as a normal browser would.
+_LEAN_BROWSER = bool(os.environ.get("RENDER", "").strip())
 _LEAN_CHROMIUM_ARGS = [
     "--disable-gpu",
     "--disable-extensions",
@@ -614,7 +637,8 @@ def _do_attendance(cfg: dict, action: Action, *, dry_run: bool = False) -> str:
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage", *_LEAN_CHROMIUM_ARGS],
+            args=["--no-sandbox", "--disable-dev-shm-usage",
+                  *(_LEAN_CHROMIUM_ARGS if _LEAN_BROWSER else [])],
         )
         ctx = browser.new_context(
             viewport={"width": 1280, "height": 800},
@@ -623,15 +647,15 @@ def _do_attendance(cfg: dict, action: Action, *, dry_run: bool = False) -> str:
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
             ),
         )
-        # Images, fonts and media are decoration here; skipping them saves
-        # memory and bandwidth on small instances. Scripts, styles and XHR
-        # are untouched, so the attendance widget renders as before.
-        ctx.route(
-            "**/*",
-            lambda route: route.abort()
-            if route.request.resource_type in _BLOCKED_RESOURCE_TYPES
-            else route.continue_(),
-        )
+        # On Render, skip images, fonts and media to save memory. Scripts,
+        # styles and XHR are untouched.
+        if _LEAN_BROWSER:
+            ctx.route(
+                "**/*",
+                lambda route: route.abort()
+                if route.request.resource_type in _BLOCKED_RESOURCE_TYPES
+                else route.continue_(),
+            )
         page = ctx.new_page()
         try:
             log.info("Navigating to Zoho sign-in")

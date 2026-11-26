@@ -16,11 +16,12 @@ PORTAL = "https://people.zoho.in/testorg/zp"
 
 class FakePeople:
     def __init__(self, *, check_in=None, check_out=None, stale_button=False,
-                 punch_registers=True, button_delay_ms=0):
+                 punch_registers=True, button_delay_ms=0, record_hangs=0):
         self.check_in, self.check_out = check_in, check_out
         self.stale_button = stale_button          # a label that never catches up
         self.button_delay_ms = button_delay_ms    # Zoho's status arriving late
         self.punch_registers = punch_registers
+        self.record_hangs = record_hangs          # loads whose Attendance list never renders
         self.punches = 0
         self.portal_loads = 0
 
@@ -70,7 +71,7 @@ class FakePeople:
       <td width="180"><div class="zpl_attentrydtls" aria-label="Remote In Check-in Time: 01:04 PM"><b>01:04 PM</b></div></td>
       <td width="150"><div class="zpl_attentrydtls" aria-label="Check-out Time : 04:02 AM"><b>04:02 AM</b></div></td>
       <td width="150"><div class="zpl_attentrydtls" aria-label="hours worked: 14:58"></div></td></tr>
-    <tr class="today-active zpl_crntday"><td width="60" aria-label="Today 17"></td>
+    <tr class="today-active {'' if self.portal_loads <= self.record_hangs else 'zpl_crntday'}"><td width="60" aria-label="Today 17"></td>
       <td width="180">{check_in}</td>
       <td><div class="zpl_attprgrswrpr" title="" aria-label=""></div></td>
       <td width="150">{check_out}</td>
@@ -106,6 +107,7 @@ def fast_timings(monkeypatch):
     monkeypatch.setattr(zb, "_CONFIRM_ATTEMPTS", 2)
     monkeypatch.setattr(zb, "_CONFIRM_WAIT_SECONDS", 0)
     monkeypatch.setattr(zb, "_BUTTON_SETTLE_MS", 4000)
+    monkeypatch.setattr(zb, "_RECORD_WAIT_MS", 1500)
 
 
 def punch(browser, zoho: FakePeople, action: str, *, dry_run: bool = False) -> str:
@@ -170,3 +172,19 @@ def test_punch_missing_from_the_record_fails_after_one_click(browser):
     with pytest.raises(zb.AttendanceError, match="still shows"):
         punch(browser, zoho, "checkout")
     assert zoho.punches == 1
+
+
+def test_reloads_when_the_attendance_page_hangs_then_checks_in(browser):
+    zoho = FakePeople(record_hangs=1)  # like 2026-11-25: the list spins forever once
+
+    assert punch(browser, zoho, "checkin") == "checked-in"
+    assert zoho.punches == 1
+    assert zoho.portal_loads >= 3  # first load hung, reload read it, then the punch
+
+
+def test_gives_up_without_punching_when_the_page_never_loads(browser):
+    zoho = FakePeople(record_hangs=99)
+
+    with pytest.raises(zb.PWTimeout):
+        punch(browser, zoho, "checkin")
+    assert zoho.punches == 0
