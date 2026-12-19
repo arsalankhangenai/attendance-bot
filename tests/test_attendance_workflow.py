@@ -21,7 +21,7 @@ def _script_step() -> dict:
     return next(s for s in STEPS if s.get("run", "").strip() == "python zoho_browser.py")
 
 
-CHECKIN_CRON, CHECKOUT_CRON = "30 6 * * 1-5", "30 16 * * 1-5"  # 12:00 / 22:00 IST, Mon-Fri
+CHECKIN_CRON, CHECKOUT_CRON = "30 6,7 * * 1-5", "30 16,17 * * 1-5"  # 12:00+13:00 / 22:00+23:00 IST, Mon-Fri
 
 
 def test_workflow_starts_from_a_dispatch_or_the_two_daily_crons():
@@ -43,7 +43,7 @@ def test_inputs_are_typed_for_render_and_manual_runs():
     assert inputs["source"]["type"] == "string"
 
 
-SCHEDULED_ACTION = "${{ inputs.action || (github.event.schedule == '30 6 * * 1-5' && 'checkin' || 'checkout') }}"
+SCHEDULED_ACTION = "${{ inputs.action || (github.event.schedule == '30 6,7 * * 1-5' && 'checkin' || 'checkout') }}"
 
 
 def _run_name(*, action: str, source: str, dry_run: bool) -> str:

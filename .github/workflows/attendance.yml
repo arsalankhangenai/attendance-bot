@@ -1,17 +1,18 @@
 name: Zoho People Attendance (Browser)
 
-# Starts two ways: a GitHub cron at 12:00 and 22:00 IST (Mon-Fri), and
+# Starts two ways: a GitHub cron at 12:00 and 22:00 IST (Mon-Fri), each with a
+# backup an hour later that no-ops if the punch is already recorded, and
 # workflow_dispatch (the Render service, a catch-up, or you by hand). GitHub cron
 # can run late, so Render's exact-time dispatch is still welcome; a duplicate is
 # harmless because runs queue one at a time and the bot reads the attendance
 # record before it clicks. `run-name` is read by app.py's startup catch-up to
 # tell checkin from checkout, and dry runs are skipped because they never punch.
-run-name: "attendance: ${{ inputs.action || (github.event.schedule == '30 6 * * 1-5' && 'checkin' || 'checkout') }} (${{ inputs.source || 'schedule' }})${{ inputs.dry_run && ' dry-run' || '' }}"
+run-name: "attendance: ${{ inputs.action || (github.event.schedule == '30 6,7 * * 1-5' && 'checkin' || 'checkout') }} (${{ inputs.source || 'schedule' }})${{ inputs.dry_run && ' dry-run' || '' }}"
 
 on:
   schedule:
-    - cron: '30 6 * * 1-5'    # 12:00 IST check-in
-    - cron: '30 16 * * 1-5'   # 22:00 IST check-out
+    - cron: '30 6,7 * * 1-5'    # 12:00 IST check-in, 13:00 backup
+    - cron: '30 16,17 * * 1-5'   # 22:00 IST check-out, 23:00 backup
   workflow_dispatch:
     inputs:
       action:
@@ -74,7 +75,7 @@ jobs:
           ZOHO_TOTP: ${{ secrets.ZOHO_TOTP }}
           OUTLOOK_EMAIL: ${{ secrets.OUTLOOK_EMAIL }}
           OUTLOOK_PASSWORD: ${{ secrets.OUTLOOK_PASSWORD }}
-          ACTION: ${{ inputs.action || (github.event.schedule == '30 6 * * 1-5' && 'checkin' || 'checkout') }}
+          ACTION: ${{ inputs.action || (github.event.schedule == '30 6,7 * * 1-5' && 'checkin' || 'checkout') }}
           FORCE: ${{ inputs.force }}
           DRY_RUN: ${{ inputs.dry_run }}
           DEBUG_DIR: ${{ runner.temp }}/attendance-debug

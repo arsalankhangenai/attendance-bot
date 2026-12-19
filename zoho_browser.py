@@ -464,7 +464,8 @@ def _needs_punch(action: Action, record: AttendanceRecord) -> tuple[bool, str]:
     """(click?, result) from Zoho's own record. The dashboard button can't decide
     this: it renders its default "Check-in" until the attendance status arrives."""
     if action == "checkin":
-        return (False, "already-checked-in") if record.checked_in else (True, "checked-in")
+        # Any check-in today counts: a late run must not reopen a finished day.
+        return (False, "already-checked-in") if record.check_in is not None else (True, "checked-in")
     return (True, "checked-out") if record.checked_in else (False, "already-checked-out")
 
 

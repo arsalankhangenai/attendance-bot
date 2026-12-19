@@ -105,6 +105,7 @@ OUT = zb.AttendanceRecord(check_in="12:00 PM", check_out="10:00 PM")
 @pytest.mark.parametrize("action, record, decision", [
     ("checkin", NOT_IN, (True, "checked-in")),
     ("checkin", IN, (False, "already-checked-in")),
+    ("checkin", OUT, (False, "already-checked-in")),
     ("checkout", IN, (True, "checked-out")),
     ("checkout", OUT, (False, "already-checked-out")),
     ("checkout", NOT_IN, (False, "already-checked-out")),
