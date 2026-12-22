@@ -16,12 +16,15 @@ PORTAL = "https://people.zoho.in/testorg/zp"
 
 class FakePeople:
     def __init__(self, *, check_in=None, check_out=None, stale_button=False,
-                 punch_registers=True, button_delay_ms=0, record_hangs=0):
+                 punch_registers=True, button_delay_ms=0, record_hangs=0, row_label=False,
+                 startup_ms=0):
         self.check_in, self.check_out = check_in, check_out
         self.stale_button = stale_button          # a label that never catches up
         self.button_delay_ms = button_delay_ms    # Zoho's status arriving late
         self.punch_registers = punch_registers
         self.record_hangs = record_hangs          # loads whose Attendance list never renders
+        self.row_label = row_label                # the layout served since 2026-12-21
+        self.startup_ms = startup_ms              # opening Attendance sooner hangs the list
         self.punches = 0
         self.portal_loads = 0
 
@@ -57,10 +60,22 @@ class FakePeople:
                     f'{self.check_in}"><b>{self.check_in}</b></div>') if self.check_in else ""
         check_out = (f'<div class="zpl_attentrydtls" aria-label="Check-out Time : '
                      f'{self.check_out}"><b>{self.check_out}</b></div>') if self.check_out else ""
+        row_label = ""
+        if self.row_label:
+            times = "".join(f", {name} Time {at}" for name, at in
+                            (("Check-in", self.check_in), ("Check-out", self.check_out)) if at)
+            row_label = f'aria-label="Today 17, Present, hours worked 00:00{times}, show entries"'
+        today_cells = (f"<td><b>Today</b> <em>17</em></td><td><b>{self.check_in or ''}</b></td>"
+                       f"<td><b>{self.check_out or ''}</b></td>") if self.row_label else f"""
+      <td width="60" aria-label="Today 17"></td>
+      <td width="180">{check_in}</td>
+      <td><div class="zpl_attprgrswrpr" title="" aria-label=""></div></td>
+      <td width="150">{check_out}</td>
+      <td width="150"><div class="zpl_attentrydtls" aria-label="hours worked: 00:00"></div></td>"""
         return f"""<!doctype html>
 <title>Zoho People</title>
 <ul><li id="zp_maintab_attendance">Attendance</li></ul>
-<div id="home">
+<div id="home" style="display:none">
   <button id="ZPAtt_check_in_out" aria-label="Check-in" role="button" type="button"
           onclick="fetch('/punch', {{method: 'POST'}})">{label}</button>
 </div>
@@ -71,16 +86,16 @@ class FakePeople:
       <td width="180"><div class="zpl_attentrydtls" aria-label="Remote In Check-in Time: 01:04 PM"><b>01:04 PM</b></div></td>
       <td width="150"><div class="zpl_attentrydtls" aria-label="Check-out Time : 04:02 AM"><b>04:02 AM</b></div></td>
       <td width="150"><div class="zpl_attentrydtls" aria-label="hours worked: 14:58"></div></td></tr>
-    <tr class="today-active {'' if self.portal_loads <= self.record_hangs else 'zpl_crntday'}"><td width="60" aria-label="Today 17"></td>
-      <td width="180">{check_in}</td>
-      <td><div class="zpl_attprgrswrpr" title="" aria-label=""></div></td>
-      <td width="150">{check_out}</td>
-      <td width="150"><div class="zpl_attentrydtls" aria-label="hours worked: 00:00"></div></td></tr>
+    <tr class="today-active {'' if self.portal_loads <= self.record_hangs else 'zpl_crntday'}" {row_label}>{today_cells}</tr>
   </tbody></table>
 </div>
 {catch_up}
 <script>
+  let started = false;
+  const start = () => {{ started = true; document.querySelector('#home').style.display = ''; }};
+  {self.startup_ms} ? setTimeout(start, {self.startup_ms}) : start();
   document.querySelector('#zp_maintab_attendance').addEventListener('click', () => {{
+    if (!started) document.querySelector('.zpl_crntday')?.classList.remove('zpl_crntday');
     document.querySelector('#home').style.display = 'none';
     document.querySelector('#attendance').style.display = '';
     location.hash = '#attendance/entry/summary-mode:list';
@@ -120,15 +135,17 @@ def punch(browser, zoho: FakePeople, action: str, *, dry_run: bool = False) -> s
         page.close()
 
 
-def test_checks_out_and_confirms_it_in_the_record(browser):
-    zoho = FakePeople(check_in="12:00 PM")
+@pytest.mark.parametrize("row_label", [False, True])
+def test_checks_out_and_confirms_it_in_the_record(browser, row_label):
+    zoho = FakePeople(check_in="12:00 PM", row_label=row_label)
 
     assert punch(browser, zoho, "checkout") == "checked-out"
     assert (zoho.punches, zoho.check_out) == (1, "10:00 PM")
 
 
-def test_checks_in_when_today_has_no_entry(browser):
-    zoho = FakePeople()
+@pytest.mark.parametrize("row_label", [False, True])
+def test_checks_in_when_today_has_no_entry(browser, row_label):
+    zoho = FakePeople(row_label=row_label)
 
     assert punch(browser, zoho, "checkin") == "checked-in"
     assert (zoho.punches, zoho.check_in) == (1, "12:00 PM")
@@ -180,6 +197,13 @@ def test_reloads_when_the_attendance_page_hangs_then_checks_in(browser):
     assert punch(browser, zoho, "checkin") == "checked-in"
     assert zoho.punches == 1
     assert zoho.portal_loads >= 3  # first load hung, reload read it, then the punch
+
+
+def test_waits_for_the_portal_to_start_before_opening_attendance(browser):
+    zoho = FakePeople(check_in="12:00 PM", startup_ms=700)
+
+    assert punch(browser, zoho, "checkout") == "checked-out"
+    assert zoho.portal_loads == 3  # landing, before the click, confirming: no reload for a hang
 
 
 def test_gives_up_without_punching_when_the_page_never_loads(browser):

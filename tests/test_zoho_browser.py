@@ -95,6 +95,24 @@ def test_record_reads_a_day_with_no_entries():
     assert record.checked_in is False
 
 
+@pytest.mark.parametrize("label, check_in, check_out", [
+    # the row's own aria-label, as served 2026-12-22 (the open day is the same without its check-out)
+    ("Tue 22, Present, hours worked 14:08, Check-in Time 12:05 PM, Check-out Time 02:13 AM, show entries",
+     "12:05 PM", "02:13 AM"),
+    ("Today 22, Present, hours worked 09:55, Check-in Time 12:05 PM, show entries", "12:05 PM", None),
+    ("Today 23, No Status, hours worked 00:00, show entries", None, None),
+])
+def test_record_reads_the_single_row_label(label, check_in, check_out):
+    assert zb._parse_record([label]) == zb.AttendanceRecord(check_in=check_in, check_out=check_out)
+
+
+@pytest.mark.parametrize("labels", [[], ["Today 23"]])
+def test_an_unreadable_row_is_an_error_not_a_day_without_check_in(labels):
+    # 2026-12-21/22: the labels moved, every row read as empty, and check-outs were skipped as done.
+    with pytest.raises(zb.AttendanceError, match="layout may have changed"):
+        zb._parse_record(labels)
+
+
 # ── deciding from the button and the record ──────────────────────────────────
 
 NOT_IN = zb.AttendanceRecord(check_in=None, check_out=None)

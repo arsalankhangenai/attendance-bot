@@ -449,15 +449,25 @@ _TIME = r"(\d{1,2}:\d{2}\s*[AP]M)"
 
 
 def _parse_record(labels: list[str]) -> AttendanceRecord:
-    """Read a row's aria-labels, e.g. "Remote In Check-in Time: 01:04 PM" and
-    "Check-out Time :  04:02 AM"."""
-    check_in = check_out = None
-    for label in labels:
-        if match := re.search(r"Check-in Time\s*:\s*" + _TIME, label, re.I):
-            check_in = match.group(1)
-        elif match := re.search(r"Check-out Time\s*:\s*" + _TIME, label, re.I):
-            check_out = match.group(1)
-    return AttendanceRecord(check_in=check_in, check_out=check_out)
+    """Read a row's aria-labels. Zoho serves two layouts: one label per cell
+    ("Remote In Check-in Time: 01:04 PM", "Check-out Time :  04:02 AM"), and since
+    2026-12-21 one label on the row ("Tue 22, Present, hours worked 14:08,
+    Check-in Time 12:05 PM, Check-out Time 02:13 AM, show entries").
+
+    Both always state the hours worked, even on an empty day. Without that the
+    layout has changed again, so raise: "no check-in" would be a guess, and it
+    silently skipped the check-outs of 2026-12-21 and 12-22."""
+    text = "\n".join(labels)
+    if not re.search(r"hours worked", text, re.I):
+        raise AttendanceError(
+            f"Can't read today's row on Zoho's Attendance page; its layout may have changed. Labels: {labels}"
+        )
+    check_in = re.search(r"Check-in Time\s*:?\s*" + _TIME, text, re.I)
+    check_out = re.search(r"Check-out Time\s*:?\s*" + _TIME, text, re.I)
+    return AttendanceRecord(
+        check_in=check_in and check_in.group(1),
+        check_out=check_out and check_out.group(1),
+    )
 
 
 def _needs_punch(action: Action, record: AttendanceRecord) -> tuple[bool, str]:
@@ -504,7 +514,7 @@ _TODAY_LABELS_JS = """
   const rows = [...document.querySelectorAll('#ZPAtt5_listViewEntries tr')];
   const firstLabel = r => { const td = r.querySelector('td'); return td ? (td.getAttribute('aria-label') || '') : ''; };
   const today = rows.find(r => r.classList.contains('zpl_crntday')) || rows.find(r => /^today\\b/i.test(firstLabel(r)));
-  return today ? [...today.querySelectorAll('[aria-label]')].map(el => el.getAttribute('aria-label')) : null;
+  return today ? [today, ...today.querySelectorAll('[aria-label]')].map(el => el.getAttribute('aria-label')).filter(Boolean) : null;
 }
 """
 
@@ -541,9 +551,9 @@ def _wait_for_button(page, record: AttendanceRecord) -> str:
     return label
 
 
-# Zoho's Attendance page sometimes hangs on its loading spinner (all three
-# check-in attempts on 2026-11-24 and 11-25). A fresh load of the portal in the
-# same session usually clears it, and is far cheaper than signing in again.
+# Opening the Attendance tab before the portal has started up cancels its startup
+# requests, and the list then spins forever: 6 of 6 immediate clicks hung on
+# 2026-12-22, 0 of 6 after _settle. The reload covers any other hang.
 _RECORD_TRIES = 3
 _RECORD_WAIT_MS = 30_000
 _TODAY_ROW = "#ZPAtt5_listViewEntries tr.zpl_crntday"
@@ -560,6 +570,7 @@ def _read_record(page) -> AttendanceRecord:
             )
             _open_portal(page, portal)
         try:
+            _settle(page)
             page.click("#zp_maintab_attendance", timeout=30_000)
             page.wait_for_selector(_TODAY_ROW, timeout=_RECORD_WAIT_MS)
             break
@@ -576,6 +587,15 @@ def _read_record(page) -> AttendanceRecord:
     record = _parse_record(labels)
     log.info("Attendance record: %s", record)
     return record
+
+
+def _settle(page) -> None:
+    """Wait until the dashboard has rendered and its requests have gone quiet."""
+    page.wait_for_selector(_BUTTON, state="visible", timeout=30_000)
+    try:
+        page.wait_for_load_state("networkidle", timeout=10_000)
+    except PWTimeout:
+        pass  # background polling can keep it busy
 
 
 def _open_portal(page, portal: str) -> None:
